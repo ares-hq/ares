@@ -1,8 +1,9 @@
 [Unit]
-Description=Check for a new ARES release hourly
+Description=Check for a new ARES release every minute
 
 [Timer]
-OnCalendar=hourly
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
 Persistent=true
 
 [Install]
