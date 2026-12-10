@@ -1,0 +1,17 @@
+[Unit]
+Description=Publish the ARES Oracle status summary
+
+[Service]
+Type=oneshot
+User=ares
+Group=ares
+EnvironmentFile=/etc/ares/env
+StateDirectory=ares-status
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/ares/publish-status.py
+TimeoutStartSec=25s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
