@@ -1,4 +1,7 @@
 import os
+import json
+import tempfile
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -54,7 +57,36 @@ class TelemetryTest(unittest.TestCase):
         with patch.dict(os.environ, {"SUPABASE_URL": "http://example.com", "SUPABASE_KEY": "not-a-secret"}):
             with self.assertRaises(ValueError):
                 publish.send([])
-        self.assertIsNone(publish.NoRedirect().redirect_request(None, None, 302, None, None, "https://elsewhere"))
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://example.com", "SUPABASE_KEY": "test-server-key"}), \
+             patch.object(publish.subprocess, "run", return_value=SimpleNamespace(stdout="201")) as transport:
+            publish.send([{"job": "recent"}])
+        args, kwargs = transport.call_args
+        self.assertEqual(args[0][0], "/usr/bin/curl")
+        self.assertEqual(args[0][-1], "https://example.com/rest/v1/oracle_pipeline_status?on_conflict=job")
+        self.assertNotIn("--location", args[0])
+        self.assertFalse(any("test-server-key" in arg for arg in args[0]))
+        self.assertIn("Authorization: Bearer test-server-key", kwargs["input"])
+        self.assertIn("data-binary", kwargs["input"])
+
+    def test_reads_only_the_current_invocation_and_public_counts(self):
+        active = svc("activating", 980, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "progress.json"
+            with patch.object(publish, "PROGRESS_FILES", {"full": path}):
+                sample = dict(phase="solving", started_at=publish.iso(self.now - 19),
+                              attempted=127, total=638, solved=122, skipped=5,
+                              event_id="ignore-this-private-value")
+                path.write_text(json.dumps(sample))
+                result = publish.progress_columns("full", active, self.now, self.mono)
+                self.assertEqual(result, dict(progress_phase="solving", events_attempted=127,
+                                              events_total=638, events_solved=122, events_skipped=5))
+                path.write_text(json.dumps(dict(sample, started_at=publish.iso(self.now - 60))))
+                self.assertIsNone(publish.progress_columns("full", active, self.now, self.mono)["progress_phase"])
+                path.write_text(json.dumps(dict(sample, attempted=10)))
+                self.assertIsNone(publish.progress_columns("full", active, self.now, self.mono)["progress_phase"])
+                path.unlink()
+                path.symlink_to(Path(__file__).resolve())
+                self.assertIsNone(publish.progress_columns("full", active, self.now, self.mono)["progress_phase"])
 
     def test_idle_heartbeat_is_coalesced(self):
         cache = {}
