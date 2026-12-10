@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import statistics
 import subprocess
 import time
@@ -21,6 +22,10 @@ RELEASE = Path("/var/lib/ares/release")
 CACHE_FILE = STATE_DIR / "sample.json"
 TAG = re.compile(r"build-[0-9]{1,12}")
 SHA = re.compile(r"[a-f0-9]{40}")
+PROGRESS_FILES = {key: Path(f"/var/lib/ares/opr-progress-{key}.json") for key in JOBS}
+PHASES = {"starting", "solving", "prior", "verifying", "publishing", "completed", "failed"}
+COUNTERS = ("attempted", "total", "solved", "skipped")
+
 
 
 def props(unit, fields):
@@ -133,6 +138,42 @@ def job_row(key, service, timer, active_jobs, history, now, mono):
     }
 
 
+def progress_columns(key, service, now, mono):
+    # Associate the snapshot with this invocation, even when the service is
+    # waiting on the other job's lock. Do not leak the source JSON or path.
+    empty = {name: None for name in ("progress_phase", *(f"events_{k}" for k in COUNTERS))}
+    started = monotonic_stamp(service.get("ExecMainStartTimestampMonotonic"), now, mono)
+    if started is None:
+        return empty
+    try:
+        fd = os.open(PROGRESS_FILES[key], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as report:
+            if not stat.S_ISREG(os.fstat(report.fileno()).st_mode):
+                return empty
+            raw = report.read(4097)
+        if len(raw) > 4096:
+            return empty
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return empty
+        phase = data.get("phase")
+        counts = {k: data.get(k) for k in COUNTERS}
+        began = datetime.fromisoformat(data["started_at"].replace("Z", "+00:00"))
+        if began.tzinfo is None:
+            return empty
+        if not datetime.fromisoformat(started).timestamp() - 2 <= began.timestamp() <= now + 5:
+            return empty
+        if not isinstance(phase, str) or phase not in PHASES or not all(
+            type(n) is int and 0 <= n <= 10000 for n in counts.values()
+        ):
+            return empty
+        if counts["attempted"] > counts["total"] or counts["attempted"] != counts["solved"] + counts["skipped"]:
+            return empty
+        return {"progress_phase": phase, **{f"events_{k}": v for k, v in counts.items()}}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, OverflowError):
+        return empty
+
+
 def send(rows):
     origin, key = os.environ["SUPABASE_URL"].rstrip("/"), os.environ["SUPABASE_KEY"]
     url = urlsplit(origin)
@@ -172,7 +213,7 @@ def main():
     tag, sha, installed_at = release_info(cache, now)
     rows = [dict(job_row(key, service, props(JOBS[key] + ".timer", ["NextElapseUSecRealtime"]),
                          active_jobs, cache.setdefault(key, {}), now, mono),
-                 release_tag=tag, release_commit=sha, installed_at=installed_at)
+                 **progress_columns(key, service, now, mono), release_tag=tag, release_commit=sha, installed_at=installed_at)
             for key, service in services.items()]
     signature = [{k: v for k, v in row.items() if k != "observed_at"} for row in rows]
     try:
