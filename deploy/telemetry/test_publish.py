@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -54,7 +55,16 @@ class TelemetryTest(unittest.TestCase):
         with patch.dict(os.environ, {"SUPABASE_URL": "http://example.com", "SUPABASE_KEY": "not-a-secret"}):
             with self.assertRaises(ValueError):
                 publish.send([])
-        self.assertIsNone(publish.NoRedirect().redirect_request(None, None, 302, None, None, "https://elsewhere"))
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://example.com", "SUPABASE_KEY": "test-server-key"}), \
+             patch.object(publish.subprocess, "run", return_value=SimpleNamespace(stdout="201")) as transport:
+            publish.send([{"job": "recent"}])
+        args, kwargs = transport.call_args
+        self.assertEqual(args[0][0], "/usr/bin/curl")
+        self.assertEqual(args[0][-1], "https://example.com/rest/v1/oracle_pipeline_status?on_conflict=job")
+        self.assertNotIn("--location", args[0])
+        self.assertFalse(any("test-server-key" in arg for arg in args[0]))
+        self.assertIn("Authorization: Bearer test-server-key", kwargs["input"])
+        self.assertIn("data-binary", kwargs["input"])
 
     def test_idle_heartbeat_is_coalesced(self):
         cache = {}
