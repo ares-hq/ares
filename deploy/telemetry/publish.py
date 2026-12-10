@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, HTTPRedirectHandler, build_opener, urlopen
+from urllib.request import urlopen
 
 JOBS = {"recent": "ares-db", "full": "ares-db-full"}
 ACTIVE = {"active", "activating", "deactivating"}
@@ -21,11 +21,6 @@ RELEASE = Path("/var/lib/ares/release")
 CACHE_FILE = STATE_DIR / "sample.json"
 TAG = re.compile(r"build-[0-9]{1,12}")
 SHA = re.compile(r"[a-f0-9]{40}")
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
 
 
 def props(unit, fields):
@@ -144,14 +139,26 @@ def send(rows):
     if (url.scheme != "https" or not url.hostname or url.username or url.password or
             url.query or url.fragment or url.path):
         raise ValueError("Telemetry requires an HTTPS Supabase origin")
-    req = Request(
-        origin + "/rest/v1/oracle_pipeline_status?on_conflict=job", method="POST",
-        data=json.dumps(rows, separators=(",", ":")).encode(),
-        headers={"apikey": key, "Authorization": "Bearer " + key,
-                 "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=minimal"},
+    target = origin + "/rest/v1/oracle_pipeline_status?on_conflict=job"
+    # Use the host's standard TLS HTTP client. Pass auth via stdin, never
+    # process arguments or logs. Do not read curlrc or follow redirects.
+    items = [
+        ("header", "apikey: " + key),
+        ("header", "Authorization: Bearer " + key),
+        ("header", "Content-Type: application/json"),
+        ("header", "Prefer: resolution=merge-duplicates,return=minimal"),
+        ("data-binary", json.dumps(rows, separators=(",", ":"))),
+    ]
+    config = "".join(f"{name} = {json.dumps(value)}\n" for name, value in items)
+    response = subprocess.run(
+        ["/usr/bin/curl", "-q", "--proto", "=https", "--silent", "--show-error",
+         "--connect-timeout", "4", "--max-time", "7", "--output", "/dev/null",
+         "--write-out", "%{http_code}", "--config", "-", target],
+        input=config, timeout=8, check=True, capture_output=True, text=True,
     )
-    with build_opener(NoRedirect()).open(req, timeout=5):
-        pass
+    code = int(response.stdout)
+    if not 200 <= code < 300:
+        raise HTTPError(target, code, "", None, None)
 
 
 def main():
