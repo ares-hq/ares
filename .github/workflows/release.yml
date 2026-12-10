@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -19,7 +19,7 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: git submodule update --init --filter=blob:none model db bot
@@ -29,26 +29,44 @@ jobs:
             git -C $s merge-base --is-ancestor HEAD origin/main || { echo "::error::$s is not on main"; exit 1; }
           done
       - uses: Swatinem/rust-cache@v2
+      - run: bash -n deploy/install.sh && bash -n deploy/update.sh
+      - run: systemd-analyze calendar --iterations=2 "$(sed -n 's/^OnCalendar=//p' deploy/systemd/ares-update.timer)"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  release:
-    needs: test
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+  package:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: git submodule update --init --depth 1 model db bot
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Install musl from the signed Ubuntu archive
+        run: |
+          source_list="$RUNNER_TEMP/ares-ubuntu.list"
+          printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' > "$source_list"
+          apt_sources=(-o "Dir::Etc::sourcelist=$source_list" -o 'Dir::Etc::sourceparts=-' -o Acquire::Retries=2)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends musl-tools
       - run: rustup target add $TARGET
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ env.TARGET }}
-      - run: cargo build --release --target $TARGET --bin bot --bin db
+      - name: Build portable Linux binaries
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --locked --release --target "$TARGET" --bin bot --bin db
 
       - name: Package
         run: |
+          for binary in "target/$TARGET/release/bot" "target/$TARGET/release/db"; do
+            readelf -h "$binary" | grep 'Advanced Micro Devices X86-64'
+            if readelf -l "$binary" | grep -q 'INTERP' || readelf -d "$binary" | grep -q '(NEEDED)'; then
+              echo "::error::$binary is not static"
+              exit 1
+            fi
+          done
           mkdir dist
           install -m 755 target/$TARGET/release/bot dist/ares-bot
           install -m 755 target/$TARGET/release/db dist/ares-db
@@ -56,9 +74,29 @@ jobs:
           sha256sum ares-bot ares-db > SHA256SUMS
           tar -czf ../ares-x86_64-linux-musl.tar.gz ares-bot ares-db SHA256SUMS
 
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: build-${{ github.run_number }}
-          name: build ${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          files: ares-x86_64-linux-musl.tar.gz
+          name: ares-release
+          path: ares-x86_64-linux-musl.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: [test, package]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ares-release
+      - name: Publish only after the archive is ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="build-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" ares-x86_64-linux-musl.tar.gz \
+            --target "$GITHUB_SHA" --title "build ${GITHUB_RUN_NUMBER}" --notes ""

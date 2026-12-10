@@ -5,6 +5,24 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+if [ "${1:-}" = "--update-timer-only" ] && [ "$#" -eq 1 ]; then
+    # Upgrade the existing updater without touching service credentials or running a job.
+    test -d /usr/local/lib/ares
+    test -f /etc/systemd/system/ares-update.service
+    test -f /etc/systemd/system/ares-update.timer
+    install -m 755 "$here/update.sh" /usr/local/lib/ares/update.sh
+    install -m 644 "$here/systemd/ares-update.timer" /etc/systemd/system/ares-update.timer
+    systemctl daemon-reload
+    systemctl enable ares-update.timer
+    systemctl restart ares-update.timer
+    systemctl --no-pager list-timers ares-update.timer
+    exit 0
+fi
+if [ "$#" -ne 0 ]; then
+    echo "usage: $0 [--update-timer-only]" >&2
+    exit 2
+fi
+
 id -u ares >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ares
 install -d -m 755 -o ares -g ares /var/lib/ares
 install -d -m 755 /usr/local/lib/ares
