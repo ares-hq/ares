@@ -2,6 +2,7 @@
 Description=Install the latest ARES release
 Wants=network-online.target
 After=network-online.target
+OnFailure=ares-alert@%n.service
 
 [Service]
 Type=oneshot

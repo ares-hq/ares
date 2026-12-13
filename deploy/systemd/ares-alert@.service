@@ -1,0 +1,13 @@
+[Unit]
+Description=Report that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ares/alert.sh %i
+EnvironmentFile=/etc/ares/env
+User=ares
+Group=ares
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

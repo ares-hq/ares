@@ -2,6 +2,7 @@
 Description=ARES Discord bot
 Wants=network-online.target
 After=network-online.target
+OnFailure=ares-alert@%n.service
 
 [Service]
 ExecStart=/usr/local/bin/ares-bot
