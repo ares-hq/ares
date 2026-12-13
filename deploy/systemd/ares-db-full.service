@@ -2,11 +2,13 @@
 Description=ARES pipeline pass (full season)
 Wants=network-online.target
 After=network-online.target
+OnFailure=ares-alert@%n.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/flock /var/lib/ares/db.lock /usr/local/bin/ares-db --all-events
+ExecStart=/usr/local/bin/ares-db --all-events
 EnvironmentFile=/etc/ares/env
+Environment=ARES_JOB=full
 User=ares
 Group=ares
 StateDirectory=ares
